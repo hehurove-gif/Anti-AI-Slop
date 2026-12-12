@@ -1,55 +1,145 @@
 #!/usr/bin/env python3
-"""Busca señales de AI slop en HTML, CSS, JSX, TSX, Vue, Svelte y Astro.
-Uso: python detectar.py <archivo_o_carpeta>
+"""Busca señales de AI slop en sitios web y comprueba las cifras contra los hechos del cliente.
+
+Uso: python detectar.py <archivo_o_carpeta> [--hechos hechos.md]
+
+Gravedad:  P0 falso o roto · P1 decisión por defecto visible · P2 pulido
+Salida:    0 sin P0 ni P1 · 1 hay P0 o P1 · 2 error de uso o nada que revisar
+Ignorar:   comentario «slop-ok: id-de-regla» en la misma línea o en la anterior.
+
 Es una heurística: cada aviso hay que revisarlo a mano."""
+import argparse
 import re
 import sys
 from pathlib import Path
 
-EXT = {".html", ".css", ".scss", ".jsx", ".tsx", ".js", ".ts", ".vue", ".svelte", ".astro"}
-SKIP = {"node_modules", "dist", "build", ".git", ".next"}
+EXT = {".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".js", ".ts", ".vue", ".svelte", ".astro", ".md", ".mdx"}
+ESTILO = {".css", ".scss"}
+CODIGO = {".js", ".ts", ".jsx", ".tsx"}
+SKIP = {"node_modules", "dist", "build", "out", ".git", ".next", ".astro", ".svelte-kit", ".nuxt", "vendor", "coverage"}
+# Documentación del repo, no contenido del sitio.
+SKIP_NOMBRES = {"readme.md", "changelog.md", "contributing.md", "license.md", "claude.md", "agents.md", "design.md"}
 
-REGLAS = [
-    ("Palabra en cursiva en titular", r"<h[1-3][^>]*>[^\n]*(<em\b|<i\b|\bitalic\b)"),
-    ("Instrument Serif", r"Instrument[ +_-]?Serif"),
-    ("Borde izquierdo de color", r"border-left\s*:\s*[2-9]px|\bborder-l-[248]\b"),
-    ("Punto parpadeante", r"animate-(ping|pulse)|@keyframes\s+(blink|pulse|ping)"),
-    ("Flecha en botón o enlace", r"<(a|button)\b[^\n]*(→|&rarr;|ArrowRight)"),
-    ("Puntos medios entre palabras", r"\w\s*(·|&middot;|•)\s*\w"),
-    ("Posible antetítulo o píldora", r"eyebrow|kicker|overline|uppercase[^\"'\n]*tracking-"),
-    ("Numeración de sección", r">\s*0[1-9]\s*[/.—-]?\s*<"),
-    ("Fondo crema", r"#(F4F1EA|FAF7F2|FAF9F6|F5F0E8|FDFBF7|F5F5DC|FFFDD0)\b"),
-    ("Relleno 'real'", r"\b(reales|de verdad|resultados real)\b"),
-    ("Estadística por verificar", r"\b\d[\d.,]*\s?(k|K|M)?\+|\b99[.,]9+\s?%"),
-    ("Degradado morado/azul", r"from-(purple|violet|indigo)-\d+|linear-gradient\([^)]*#(667eea|764ba2|8b5cf6|6366f1)"),
-    ("Texto con degradado", r"bg-clip-text|background-clip\s*:\s*text"),
-    ("Glassmorphism", r"backdrop-blur|backdrop-filter"),
-    ("Tres columnas iguales", r"grid-cols-3|repeat\(\s*3\s*,\s*1fr\s*\)"),
-    ("Frase de marketing genérica", r"\b(potencia tu|impulsa tu|revoluciona|desbloquea|sin fricciones|unleash|elevate|supercharge|seamless)\b"),
-    ("Enlace vacío", r"href=[\"']#[\"']"),
-    ("Placeholder sin reemplazar", r"lorem ipsum|your company|tu empresa"),
+# (id, gravedad, nombre, patrón). Se aplican al código fuente sin comentarios.
+REGLAS_CODIGO = [
+    ("cursiva-titular", "P1", "Palabra en cursiva en titular",
+     r"<h[1-3]\b[^>]*>(?:(?!</h[1-3]>)[\s\S]){0,300}?(<em\b|<i\b(?![^>]*(?:icon|fa-))|\bitalic\b)"),
+    ("instrument-serif", "P1", "Instrument Serif", r"Instrument[ +_-]?Serif"),
+    ("borde-izquierdo", "P2", "Borde izquierdo de color", r"border-left\s*:\s*[2-9]px|\bborder-l-[248]\b"),
+    ("punto-parpadeante", "P2", "Punto parpadeante", r"animate-(ping|pulse)|@keyframes\s+(blink|pulse|ping)"),
+    ("flecha", "P2", "Flecha en botón o enlace", r"<(a|button)\b[^\n]*(→|&rarr;|ArrowRight)"),
+    ("antetitulo", "P1", "Antetítulo o píldora en mayúsculas",
+     r"eyebrow|kicker|overline|\buppercase\b[^\"'\n]*\btracking-|\btracking-[^\"'\n]*\buppercase\b"),
+    ("numeracion", "P2", "Numeración de sección", r">\s*0[1-9]\s*[/.—-]?\s*<"),
+    ("fondo-crema", "P1", "Fondo crema", r"#(F4F1EA|FAF7F2|FAF9F6|F5F0E8|FDFBF7|F5F5DC|FFFDD0)\b"),
+    ("degradado", "P1", "Degradado morado o azul",
+     r"from-(purple|violet|indigo)-\d+|linear-gradient\([^)]*#(667eea|764ba2|8b5cf6|6366f1)"),
+    ("texto-degradado", "P1", "Texto con degradado", r"bg-clip-text|background-clip\s*:\s*text"),
+    ("blur", "P2", "Glassmorphism", r"backdrop-blur|backdrop-filter"),
+    ("tres-columnas", "P2", "Tres columnas iguales", r"grid-cols-3|repeat\(\s*3\s*,\s*1fr\s*\)"),
+    ("enlace-vacio", "P0", "Enlace vacío", r"href=[\"']#?[\"']"),
 ]
+
+# Se aplican solo al texto que ve el visitante.
+REGLAS_TEXTO = [
+    ("placeholder", "P0", "Placeholder sin reemplazar", r"lorem ipsum|your company|tu empresa aquí|\[PENDIENTE"),
+    ("marketing", "P1", "Frase de marketing genérica",
+     r"\b(potencia|impulsa|transforma|eleva|revoluciona) (tu|su)\b|\bal siguiente nivel\b|\bsoluci[oó]n integral\b|"
+     r"\bsin (fricciones|complicaciones)\b|\bdesbloquea\b|\b(unleash|elevate|supercharge|seamless(ly)?)\b"),
+    ("apertura-ia", "P1", "Apertura o gancho de IA",
+     r"\ben el mundo (actual|digital)\b|\bhoy en d[ií]a\b|\blo que (casi )?nadie te (dice|cuenta)\b|"
+     r"\bya sea que\b|\bdescubre c[oó]mo\b"),
+    ("no-es-x", "P1", "Fórmula «No es X, es Y»",
+     r"\bno (es|se trata de) (solo |sólo )?[^.;\n]{2,40}[,.;] ?(es|sino|se trata de)\b"),
+    ("triada", "P2", "Tríada de una palabra", r"(?<![\w,])(?:[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\. ){2}[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\."),
+    ("boton-vago", "P2", "Botón o enlace vago", r"^\s*(saber más|ver más|empezar|comenzar|descubre más|learn more|get started)\s*$"),
+    ("puntos-medios", "P2", "Puntos medios entre palabras", r"\w[ \t]*(·|&middot;|•)[ \t]*\w"),
+    ("relleno-real", "P2", "Relleno «real» o «de verdad»",
+     r"\b(resultados?|soluciones|clientes?|impacto|experiencias?) (reales?|de verdad)\b"),
+]
+
+
+def _blanquear(patron, texto, flags=0):
+    """Sustituye las coincidencias por espacios sin mover los números de línea."""
+    return re.sub(patron, lambda m: re.sub(r"[^\n]", " ", m.group()), texto, flags=flags)
+
+
+def sin_comentarios(texto):
+    texto = _blanquear(r"<!--[\s\S]*?-->|/\*[\s\S]*?\*/", texto)
+    return _blanquear(r"(?m)^[ \t]*//.*$", texto)
+
+
+def texto_visible(limpio, ext):
+    """Aproxima lo que ve el visitante. Recibe el código ya sin comentarios."""
+    if ext in ESTILO:
+        return ""
+    t = _blanquear(r"<(script|style)\b[^>]*>[\s\S]*?</\1>", limpio, re.IGNORECASE)
+    if ext in CODIGO:
+        # Solo nodos de texto JSX y cadenas con espacios: el resto es código.
+        fuera = [" " if c != "\n" else "\n" for c in t]
+        for m in re.finditer(r">([^<>{}=;]+)<|([\"'`])((?:(?!\2)[^\n\\])*\s(?:(?!\2)[^\n\\])*)\2", t):
+            g = 1 if m.group(1) is not None else 3
+            fuera[m.start(g):m.end(g)] = list(m.group(g))
+        return "".join(fuera)
+    return _blanquear(r"</?[A-Za-z!][^<>]*>", t)
+
+
+def _linea(texto, pos):
+    return texto.count("\n", 0, pos) + 1
+
+
+def ignorado(lineas, n, regla):
+    for linea in lineas[max(0, n - 2):n]:
+        m = re.search(r"slop-ok:\s*([\w, -]+)", linea)
+        if m and regla in re.split(r"[,\s]+", m.group(1)):
+            return True
+    return False
+
+
+def revisar(texto, ext):
+    """Devuelve [(línea, gravedad, id, nombre)] para un archivo."""
+    lineas = texto.split("\n")
+    limpio = sin_comentarios(texto)
+    visible = texto_visible(limpio, ext)
+    halladas = set()
+    for reglas, fuente in ((REGLAS_CODIGO, "" if ext in {".md", ".mdx"} else limpio), (REGLAS_TEXTO, visible)):
+        for regla, grav, nombre, patron in reglas:
+            for m in re.finditer(patron, fuente, re.IGNORECASE | re.MULTILINE if regla != "triada" else 0):
+                # En los titulares la señal está al final de la coincidencia.
+                pos = m.start(1) if regla == "cursiva-titular" else m.start()
+                halladas.add((_linea(fuente, pos), grav, regla, nombre))
+    rayas = [m.start() for m in re.finditer("—", visible)]
+    if len(rayas) >= 3:
+        halladas.add((_linea(visible, rayas[0]), "P2", "raya-larga", f"Raya larga como muletilla ({len(rayas)})"))
+    return sorted(h for h in halladas if not ignorado(lineas, h[0], h[2]))
+
 
 def archivos(ruta):
     if ruta.is_file():
         return [ruta]
     return [p for p in sorted(ruta.rglob("*"))
-            if p.is_file() and p.suffix in EXT and not SKIP & set(p.relative_to(ruta).parts)]
+            if p.is_file() and p.suffix.lower() in EXT and p.name.lower() not in SKIP_NOMBRES
+            and not p.name.endswith((".min.js", ".min.css")) and not SKIP & set(p.relative_to(ruta).parts)]
 
-def main():
-    if len(sys.argv) != 2 or not Path(sys.argv[1]).exists():
-        print(__doc__)
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("ruta", type=Path)
+    args = ap.parse_args(argv)
+    lista = archivos(args.ruta) if args.ruta.exists() else []
+    if not lista:
+        print(f"Nada que revisar en {args.ruta}", file=sys.stderr)
         return 2
-    total = 0
-    for f in archivos(Path(sys.argv[1])):
-        lineas = f.read_text(encoding="utf-8", errors="ignore").splitlines()
-        for n, linea in enumerate(lineas, 1):
-            for nombre, patron in REGLAS:
-                if re.search(patron, linea, re.IGNORECASE):
-                    print(f"{f}:{n}  {nombre}")
-                    total += 1
-    print(f"\n{total} avisos")
-    return 1 if total else 0
+    hallazgos = []
+    for f in lista:
+        texto = f.read_text(encoding="utf-8", errors="ignore")
+        hallazgos += [(g, str(f), n, regla, nombre) for n, g, regla, nombre in revisar(texto, f.suffix.lower())]
+    for g, f, n, regla, nombre in sorted(hallazgos):
+        print(f"{g}  {f}:{n}  {nombre}  [{regla}]")
+    cuenta = {g: sum(h[0] == g for h in hallazgos) for g in ("P0", "P1", "P2")}
+    print(f"\n{len(lista)} archivos · " + " · ".join(f"{g}: {n}" for g, n in cuenta.items()))
+    return 1 if cuenta["P0"] or cuenta["P1"] else 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

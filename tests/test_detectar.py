@@ -1,0 +1,46 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "anti-ai-slop" / "scripts"))
+import detectar  # noqa: E402
+
+
+def ids(texto, ext=".html"):
+    return {h[2] for h in detectar.revisar(texto, ext)}
+
+
+class Detector(unittest.TestCase):
+    def test_cursiva_en_titular_de_varias_lineas(self):
+        self.assertIn("cursiva-titular", ids('<h1 class="a">\n  Diseño <em>web</em>\n</h1>'))
+
+    def test_cursiva_fuera_de_titular_no_cuenta(self):
+        self.assertNotIn("cursiva-titular", ids("<h1>Hola</h1>\n<p><em>nota</em></p>"))
+
+    def test_antetitulo_en_cualquier_orden(self):
+        self.assertIn("antetitulo", ids('<p class="tracking-widest uppercase">Servicios</p>'))
+
+    def test_css_comentado_no_cuenta(self):
+        self.assertEqual(ids("<!-- border-left: 4px solid red -->\n/* backdrop-filter */"), set())
+
+    def test_frases_en_espanol(self):
+        r = ids("<p>Transforma tu negocio. No es una web, es tu vitrina.</p>\n<button>Saber más</button>")
+        self.assertLessEqual({"marketing", "no-es-x", "boton-vago"}, r)
+
+    def test_texto_no_se_busca_en_atributos(self):
+        self.assertNotIn("marketing", ids('<img alt="" data-x="impulsa tu" src="a.png">'))
+
+    def test_jsx_lee_texto_y_no_codigo(self):
+        self.assertIn("marketing", ids('const A = () => <h2>Impulsa tu marca</h2>', ".jsx"))
+
+    def test_slop_ok_en_linea_anterior(self):
+        self.assertNotIn("blur", ids("/* slop-ok: blur */\n.a { backdrop-filter: blur(4px) }", ".css"))
+
+    def test_carpeta_vacia_no_es_limpia(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(detectar.main([d]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
