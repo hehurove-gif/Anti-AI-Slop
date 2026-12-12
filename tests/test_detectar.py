@@ -42,5 +42,41 @@ class Detector(unittest.TestCase):
             self.assertEqual(detectar.main([d]), 2)
 
 
+HECHOS = """# Hechos
+- Clientes atendidos: 120 clientes (lista propia)
+- Sesión individual: $800 MXN
+- Testimonio de Ana R.: "Me ayudó a ordenar mi semana."
+<!-- ejemplo: 500 clientes -->
+"""
+
+
+def sin_respaldo(html, hechos=HECHOS):
+    return [h[3] for h in detectar.revisar_hechos(html, ".html", hechos)]
+
+
+class Hechos(unittest.TestCase):
+    def test_cifra_inventada(self):
+        self.assertEqual(len(sin_respaldo("<p>Más de 500 clientes</p>")), 1)
+
+    def test_cifra_confirmada(self):
+        self.assertEqual(sin_respaldo("<p>+120 clientes. Sesión: $800</p>"), [])
+
+    def test_mismo_numero_con_otro_significado(self):
+        self.assertEqual(len(sin_respaldo("<p>800 proyectos entregados</p>")), 1)
+
+    def test_miles_equivalentes(self):
+        self.assertEqual(sin_respaldo("<p>10 mil usuarios</p>", "usuarios: 10,000"), [])
+
+    def test_testimonio(self):
+        self.assertEqual(sin_respaldo("<blockquote><p>Me ayudó a ordenar mi semana.</p><cite>Ana R.</cite></blockquote>"), [])
+        self.assertEqual(len(sin_respaldo("<blockquote>Cambió mi vida por completo</blockquote>")), 1)
+
+    def test_css_en_linea_no_es_cifra(self):
+        self.assertEqual(sin_respaldo('<div style="width:100%">Hola</div><style>a{width:50%}</style>'), [])
+
+    def test_sin_hechos_solo_pide_verificar(self):
+        self.assertEqual(detectar.revisar_hechos("<p>99% de satisfacción</p>", ".html")[0][1], "P1")
+
+
 if __name__ == "__main__":
     unittest.main()

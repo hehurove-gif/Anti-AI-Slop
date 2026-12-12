@@ -3,6 +3,8 @@
 
 Uso: python detectar.py <archivo_o_carpeta> [--hechos hechos.md]
 
+Con --hechos, toda cifra o testimonio que no esté en ese archivo es P0.
+
 Gravedad:  P0 falso o roto · P1 decisión por defecto visible · P2 pulido
 Salida:    0 sin P0 ni P1 · 1 hay P0 o P1 · 2 error de uso o nada que revisar
 Ignorar:   comentario «slop-ok: id-de-regla» en la misma línea o en la anterior.
@@ -18,7 +20,7 @@ ESTILO = {".css", ".scss"}
 CODIGO = {".js", ".ts", ".jsx", ".tsx"}
 SKIP = {"node_modules", "dist", "build", "out", ".git", ".next", ".astro", ".svelte-kit", ".nuxt", "vendor", "coverage"}
 # Documentación del repo, no contenido del sitio.
-SKIP_NOMBRES = {"readme.md", "changelog.md", "contributing.md", "license.md", "claude.md", "agents.md", "design.md"}
+SKIP_NOMBRES = {"readme.md", "changelog.md", "contributing.md", "license.md", "claude.md", "agents.md", "design.md", "hechos.md"}
 
 # (id, gravedad, nombre, patrón). Se aplican al código fuente sin comentarios.
 REGLAS_CODIGO = [
@@ -96,6 +98,81 @@ def ignorado(lineas, n, regla):
     return False
 
 
+# Afirmaciones que el cliente tiene que poder respaldar.
+_NUM = r"\d+(?:[.,\u00a0]\d{3})*(?:[.,]\d+)?"
+_UNIDADES = (r"clientes|alumnos|estudiantes|usuarios|proyectos|empresas|negocios|a[ñn]os|sesiones|casos|"
+             r"jugadores|torneos|pacientes|pedidos|descargas|clients|users|customers|projects|years")
+CIFRAS = [
+    ("dinero", rf"\$\s?({_NUM})(\s?(?:mil|k)\b)?"),
+    ("porcentaje", rf"({_NUM})\s?%(?=\s+[^\W\d_]{{2}})"),
+    ("cantidad", rf"\+\s?({_NUM})(\s?(?:mil|k)\b)?(?=\s+(?:{_UNIDADES}))|"
+                 rf"\b({_NUM})(\s?(?:mil|k)\b)?\s?\+?\s+(?:de\s+)?({_UNIDADES})\b"),
+    ("cantidad", rf"\bm[aá]s de ({_NUM})(\s?(?:mil|k)\b)?"),
+    ("calificacion", r"\b([0-5][.,]\d)\s?(?:/\s?5|★|estrellas)"),
+]
+
+
+def valor(numero, sufijo=""):
+    """Normaliza «10 mil», «10k» y «10,000» a 10000."""
+    n = numero.replace("\u00a0", "")
+    n = re.sub(r"[.,](?=\d{3}(?!\d))", "", n).replace(",", ".")
+    return float(n) * (1000 if (sufijo or "").strip().lower() in ("mil", "k") else 1)
+
+
+def _plano(texto):
+    return " ".join(re.sub(r"[^\w\s]", " ", texto.lower()).split())
+
+
+def cifras_de(texto):
+    """[(posición, tipo, valor, fragmento)] de las cifras que afirma un texto."""
+    out, vistos = [], set()
+    for tipo, patron in CIFRAS:
+        for m in re.finditer(patron, texto, re.IGNORECASE):
+            grupos = list(m.groups())
+            i = next(i for i, g in enumerate(grupos) if g and g[0].isdigit())
+            sufijo = grupos[i + 1] if i + 1 < len(grupos) and tipo != "calificacion" else ""
+            if m.start(i + 1) in vistos:
+                continue
+            vistos.add(m.start(i + 1))
+            out.append((m.start(), tipo, valor(grupos[i], sufijo), m.group().strip()))
+    return out
+
+
+def respaldada(tipo, v, fragmento, hechos):
+    """La cifra debe aparecer en una línea de hechos que hable de lo mismo."""
+    unidad = re.search(rf"({_UNIDADES})", fragmento, re.IGNORECASE)
+    for linea in hechos.split("\n"):
+        if unidad and unidad.group(1).lower()[:4] not in linea.lower():
+            continue
+        if tipo == "dinero" and not re.search(r"\$|peso|mxn|usd|precio|cuesta", linea, re.IGNORECASE):
+            continue
+        if tipo == "porcentaje" and not re.search(r"%|por ciento", linea, re.IGNORECASE):
+            continue
+        for m in re.finditer(rf"({_NUM})(\s?(?:mil|k)\b)?", linea, re.IGNORECASE):
+            if valor(m.group(1), m.group(2)) == v:
+                return True
+    return False
+
+
+def revisar_hechos(texto, ext, hechos=None):
+    """Cifras y citas sin respaldo. Sin archivo de hechos solo las señala."""
+    limpio = sin_comentarios(texto)
+    visible = texto_visible(limpio, ext)
+    grav = "P1" if hechos is None else "P0"
+    motivo = "por verificar" if hechos is None else "que no está en hechos"
+    hechos_utiles = None if hechos is None else _blanquear(r"<!--[\s\S]*?-->", hechos)
+    out = []
+    for pos, tipo, v, frag in cifras_de(visible):
+        if hechos is None or not respaldada(tipo, v, frag, hechos_utiles):
+            out.append((_linea(visible, pos), grav, "cifra", f"Cifra {motivo}: «{frag}»"))
+    for m in re.finditer(r"<blockquote\b[^>]*>([\s\S]*?)</blockquote>", limpio, re.IGNORECASE):
+        cita = _plano(re.sub(r"<(cite|footer)\b[\s\S]*?</\1>|<[^>]+>", " ", m.group(1)))
+        if cita and (hechos is None or cita not in _plano(hechos_utiles)):
+            out.append((_linea(limpio, m.start()), grav, "testimonio", f"Testimonio {motivo}"))
+    lineas = texto.split("\n")
+    return sorted(h for h in set(out) if not ignorado(lineas, h[0], h[2]))
+
+
 def revisar(texto, ext):
     """Devuelve [(línea, gravedad, id, nombre)] para un archivo."""
     lineas = texto.split("\n")
@@ -125,19 +202,28 @@ def archivos(ruta):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ruta", type=Path)
+    ap.add_argument("--hechos", type=Path, help="datos confirmados por el cliente (ver plantillas/hechos.md)")
     args = ap.parse_args(argv)
+    if args.hechos and not args.hechos.is_file():
+        print(f"No existe el archivo de hechos: {args.hechos}", file=sys.stderr)
+        return 2
+    hechos = args.hechos.read_text(encoding="utf-8") if args.hechos else None
     lista = archivos(args.ruta) if args.ruta.exists() else []
+    if args.hechos:
+        lista = [f for f in lista if f.resolve() != args.hechos.resolve()]
     if not lista:
         print(f"Nada que revisar en {args.ruta}", file=sys.stderr)
         return 2
     hallazgos = []
     for f in lista:
         texto = f.read_text(encoding="utf-8", errors="ignore")
-        hallazgos += [(g, str(f), n, regla, nombre) for n, g, regla, nombre in revisar(texto, f.suffix.lower())]
+        ext = f.suffix.lower()
+        for n, g, regla, nombre in revisar(texto, ext) + revisar_hechos(texto, ext, hechos):
+            hallazgos.append((g, str(f), n, regla, nombre))
     for g, f, n, regla, nombre in sorted(hallazgos):
         print(f"{g}  {f}:{n}  {nombre}  [{regla}]")
     cuenta = {g: sum(h[0] == g for h in hallazgos) for g in ("P0", "P1", "P2")}
-    print(f"\n{len(lista)} archivos · " + " · ".join(f"{g}: {n}" for g, n in cuenta.items()))
+    print(f"\nArchivos: {len(lista)} · " + " · ".join(f"{g}: {n}" for g, n in cuenta.items()))
     return 1 if cuenta["P0"] or cuenta["P1"] else 0
 
 
