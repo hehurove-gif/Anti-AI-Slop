@@ -78,5 +78,68 @@ class Hechos(unittest.TestCase):
         self.assertEqual(detectar.revisar_hechos("<p>99% de satisfacción</p>", ".html")[0][1], "P1")
 
 
+PAGINA = """<!doctype html><html lang="es"><head><title>Estudio Ruiz</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Clases"><meta property="og:image" content="a.png">
+<link rel="icon" href="a.png"></head><body><h1>Clases de piano</h1>
+<label for="n">Nombre</label><input id="n"><img src="a.png" alt="Piano" width="4" height="3"></body></html>"""
+
+
+class Calidad(unittest.TestCase):
+    def test_pagina_correcta_sin_avisos(self):
+        self.assertEqual(ids(PAGINA), set())
+
+    def test_documento_incompleto(self):
+        r = ids("<html><head></head><body></body></html>")
+        self.assertLessEqual({"sin-idioma", "sin-titulo", "sin-viewport", "h1"}, r)
+
+    def test_formulario_e_imagen(self):
+        r = ids('<input type="email" placeholder="Correo"><img src="a.png">')
+        self.assertLessEqual({"campo-sin-etiqueta", "img-sin-alt", "img-sin-medidas"}, r)
+
+    def test_label_que_envuelve(self):
+        self.assertNotIn("campo-sin-etiqueta", ids("<label>Correo <input type='email'></label>"))
+
+    def test_contraste(self):
+        self.assertIn("contraste", ids("a { color: #999999; background: #ffffff; }", ".css"))
+        self.assertNotIn("contraste", ids("a { color: #111; background-color: #fff }", ".css"))
+        self.assertAlmostEqual(detectar.revisiones.contraste("#000", "#fff"), 21, places=1)
+
+    def test_borde_no_es_color_de_texto(self):
+        self.assertNotIn("contraste", ids("a { border-color: #eee; background: #fff; }", ".css"))
+
+    def test_restos_de_plantilla(self):
+        r = ids('<link href="/vite.svg"><img src="https://i.pravatar.cc/80" alt="">')
+        self.assertLessEqual({"plantilla-inicial", "avatar-relleno"}, r)
+
+    def test_emoji_como_icono(self):
+        self.assertIn("emoji-icono", ids("<h3>🚀 Rápido</h3>"))
+
+    def test_signo_de_apertura(self):
+        self.assertIn("sin-signo-apertura", ids("<p>Listo para la clase de piano?</p>"))
+        self.assertNotIn("sin-signo-apertura", ids("<p>¿Listo para la clase de piano?</p>"))
+
+    def test_mayusculas_a_la_inglesa(self):
+        self.assertIn("mayusculas", ids("<h2>Nuestros Servicios Principales</h2><p>para la casa de tu familia</p>"))
+
+    def test_proyecto_mira_todos_los_archivos(self):
+        anim = ("a.css", ".a{animation: x 1s}")
+        self.assertEqual([h[3] for h in detectar.revisiones.revisar_proyecto([anim])], ["movimiento"])
+        ok = ("b.css", "@media (prefers-reduced-motion: reduce){.a{animation:none}}")
+        self.assertEqual(list(detectar.revisiones.revisar_proyecto([anim, ok])), [])
+
+    def test_anio_y_estrellas_sin_respaldo(self):
+        self.assertEqual(len(sin_respaldo("<p>Desde 2009</p><span>★★★★★</span>")), 2)
+
+    def test_salida_json(self):
+        import contextlib, io, json
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "index.html").write_text(PAGINA, encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(detectar.main([d, "--json"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["hallazgos"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

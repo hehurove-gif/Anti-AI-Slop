@@ -11,9 +11,13 @@ Ignorar:   comentario «slop-ok: id-de-regla» en la misma línea o en la anteri
 
 Es una heurística: cada aviso hay que revisarlo a mano."""
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import revisiones  # noqa: E402
 
 EXT = {".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".js", ".ts", ".vue", ".svelte", ".astro", ".md", ".mdx"}
 ESTILO = {".css", ".scss"}
@@ -40,11 +44,29 @@ REGLAS_CODIGO = [
     ("blur", "P2", "Glassmorphism", r"backdrop-blur|backdrop-filter"),
     ("tres-columnas", "P2", "Tres columnas iguales", r"grid-cols-3|repeat\(\s*3\s*,\s*1fr\s*\)"),
     ("enlace-vacio", "P0", "Enlace vacío", r"href=[\"']#?[\"']"),
+    ("plantilla-inicial", "P0", "Resto de la plantilla del framework",
+     r"Create Next App|Vite \+ React|Get started by editing|/(vite|next|vercel)\.svg"),
+    ("avatar-relleno", "P1", "Avatar o imagen de relleno",
+     r"dicebear|pravatar|boring-?avatars|ui-avatars|randomuser\.me|placehold(er)?\.(co|com)|placekitten|picsum\.photos"),
+    ("firma-generador", "P1", "Firma del generador", r"lovable-tagger|gpteng\.co|gptengineer|content=[\"']v0\.dev"),
+    ("inter", "P2", "Inter como primera fuente", r"font-family\s*:\s*[\"']?Inter\b|family=Inter\b|\bInter\(\{"),
+    ("elevacion-hover", "P2", "La tarjeta se levanta al pasar el cursor",
+     r"hover:-translate-y-|\.card[\w-]*:hover\s*\{[^}]*translateY\(-"),
+    ("fade-scroll", "P2", "Aparición al hacer scroll en serie", r"data-aos=|whileInView"),
 ]
+
+_EMOJI = "[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50\u2728]"
+REGLAS_CODIGO.append(("emoji-icono", "P1", "Emoji usado como icono",
+                      rf"<(h[1-4]|li|button|a)\b[^>]*>\s*(<span[^>]*>\s*)?(?![★☆✓✔])({_EMOJI})"))
 
 # Se aplican solo al texto que ve el visitante.
 REGLAS_TEXTO = [
-    ("placeholder", "P0", "Placeholder sin reemplazar", r"lorem ipsum|your company|tu empresa aquí|\[PENDIENTE"),
+    ("placeholder", "P0", "Placeholder sin reemplazar",
+     r"lorem ipsum|your company|tu empresa aqu[ií]|\[PENDIENTE|\bAcme( Inc)?\b|\bJohn Doe\b|\b(tu|your)?@?(ejemplo|example)\.com\b"),
+    ("error-vago", "P1", "Error que no dice qué pasó ni qué hacer",
+     r"\balgo (sali[oó]|fue) mal\b|\bocurri[oó] un error\b|\b(ups|oops)!|\bsomething went wrong\b"),
+    ("muletilla", "P1", "Muletilla de redacción",
+     r"\bcabe (destacar|mencionar|señalar)\b|\ben definitiva\b|\bes importante (destacar|mencionar)\b|\bsin lugar a dudas\b"),
     ("marketing", "P1", "Frase de marketing genérica",
      r"\b(potencia|impulsa|transforma|eleva|revoluciona) (tu|su)\b|\bal siguiente nivel\b|\bsoluci[oó]n integral\b|"
      r"\bsin (fricciones|complicaciones)\b|\bdesbloquea\b|\b(unleash|elevate|supercharge|seamless(ly)?)\b"),
@@ -59,6 +81,12 @@ REGLAS_TEXTO = [
     ("relleno-real", "P2", "Relleno «real» o «de verdad»",
      r"\b(resultados?|soluciones|clientes?|impacto|experiencias?) (reales?|de verdad)\b"),
 ]
+
+
+# Señales de estilo que, acumuladas, hacen que una página se lea como plantilla.
+DISENO = {"cursiva-titular", "instrument-serif", "borde-izquierdo", "punto-parpadeante", "flecha", "antetitulo",
+          "numeracion", "fondo-crema", "degradado", "texto-degradado", "blur", "tres-columnas", "puntos-medios",
+          "inter", "elevacion-hover", "fade-scroll", "emoji-icono"}
 
 
 def _blanquear(patron, texto, flags=0):
@@ -109,6 +137,7 @@ CIFRAS = [
                  rf"\b({_NUM})(\s?(?:mil|k)\b)?\s?\+?\s+(?:de\s+)?({_UNIDADES})\b"),
     ("cantidad", rf"\bm[aá]s de ({_NUM})(\s?(?:mil|k)\b)?"),
     ("calificacion", r"\b([0-5][.,]\d)\s?(?:/\s?5|★|estrellas)"),
+    ("desde", r"\b(?:desde|fundad[oa]s? en|since)\s+((?:19|20)\d\d)\b"),
 ]
 
 
@@ -169,8 +198,34 @@ def revisar_hechos(texto, ext, hechos=None):
         cita = _plano(re.sub(r"<(cite|footer)\b[\s\S]*?</\1>|<[^>]+>", " ", m.group(1)))
         if cita and (hechos is None or cita not in _plano(hechos_utiles)):
             out.append((_linea(limpio, m.start()), grav, "testimonio", f"Testimonio {motivo}"))
+    for m in re.finditer(r"★{5}|(<Star\b[^>]*/>\s*){5}", limpio):
+        if hechos is None or "★" not in hechos_utiles and not re.search(r"estrellas|calificaci", hechos_utiles, re.IGNORECASE):
+            out.append((_linea(limpio, m.start()), grav, "estrellas", f"Cinco estrellas {motivo}"))
     lineas = texto.split("\n")
     return sorted(h for h in set(out) if not ignorado(lineas, h[0], h[2]))
+
+
+INFLADAS = (r"\b(crucial|fundamental|primordial|innovador[a]?|revolucionari[oa]|de vanguardia|hol[ií]stic[oa]|"
+            r"robust[oa]|sinergia|ecosistema|paradigma|potenciar|empoderar?|inigualable|sin precedentes)\b")
+
+
+def revisar_espanol(visible):
+    """Señales que solo aplican si el texto está en español."""
+    if len(re.findall(r"\b(el|la|los|las|que|para|con|una?|tu|su|de)\b", visible, re.IGNORECASE)) < 3:
+        return
+    for m in re.finditer(r"[^.!?¿\n<>]*\?", visible):
+        frase = m.group().strip()
+        anterior = visible[max(0, m.start() - 200):m.start()]
+        abre = anterior.rfind("¿") > max(anterior.rfind("?"), anterior.rfind("."))
+        if " " in frase and not abre and re.match(r"(?i)(qu[eé]|c[oó]mo|cu[aá]ndo|d[oó]nde|cu[aá]nto|por qu[eé]|listo|necesitas|quieres|tienes|buscas)\b", frase):
+            yield (_linea(visible, m.start()), "P1", "sin-signo-apertura", f"Falta «¿»: {frase[:40]}")
+    palabras = [m for m in re.finditer(INFLADAS, visible, re.IGNORECASE)]
+    if len(palabras) >= 3:
+        lista = ", ".join(sorted({m.group().lower() for m in palabras}))
+        yield (_linea(visible, palabras[0].start()), "P2", "vocabulario", f"Vocabulario inflado: {lista}")
+    m = re.search(r"<h[1-3][^>]*>\s*(?:[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?: (?:de|y|para|en|la|el))* ){2,}[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\s*</h", visible)
+    if m:
+        yield (_linea(visible, m.start()), "P2", "mayusculas", "Mayúsculas a la inglesa en un título")
 
 
 def revisar(texto, ext):
@@ -188,6 +243,14 @@ def revisar(texto, ext):
     rayas = [m.start() for m in re.finditer("—", visible)]
     if len(rayas) >= 3:
         halladas.add((_linea(visible, rayas[0]), "P2", "raya-larga", f"Raya larga como muletilla ({len(rayas)})"))
+    # Los títulos se revisan sobre el código, que conserva las etiquetas.
+    halladas.update(h for h in revisar_espanol(visible) if h[2] != "mayusculas")
+    if ext not in {".md", ".mdx"}:
+        halladas.update(h for h in revisar_espanol(limpio) if h[2] == "mayusculas")
+        halladas.update(revisiones.revisar_contraste(limpio))
+        if ext not in ESTILO:
+            halladas.update(revisiones.revisar_elementos(limpio))
+            halladas.update(revisiones.revisar_documento(limpio))
     return sorted(h for h in halladas if not ignorado(lineas, h[0], h[2]))
 
 
@@ -203,6 +266,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ruta", type=Path)
     ap.add_argument("--hechos", type=Path, help="datos confirmados por el cliente (ver plantillas/hechos.md)")
+    ap.add_argument("--json", action="store_true", help="salida para otros programas")
     args = ap.parse_args(argv)
     if args.hechos and not args.hechos.is_file():
         print(f"No existe el archivo de hechos: {args.hechos}", file=sys.stderr)
@@ -214,16 +278,30 @@ def main(argv=None):
     if not lista:
         print(f"Nada que revisar en {args.ruta}", file=sys.stderr)
         return 2
-    hallazgos = []
+    hallazgos, fuentes = [], []
     for f in lista:
         texto = f.read_text(encoding="utf-8", errors="ignore")
         ext = f.suffix.lower()
+        if ext not in {".md", ".mdx"}:
+            fuentes.append((str(f), sin_comentarios(texto)))
         for n, g, regla, nombre in revisar(texto, ext) + revisar_hechos(texto, ext, hechos):
             hallazgos.append((g, str(f), n, regla, nombre))
-    for g, f, n, regla, nombre in sorted(hallazgos):
-        print(f"{g}  {f}:{n}  {nombre}  [{regla}]")
+    for f, n, g, regla, nombre in revisiones.revisar_proyecto(fuentes):
+        if not ignorado(Path(f).read_text(encoding="utf-8", errors="ignore").split("\n"), n, regla):
+            hallazgos.append((g, f, n, regla, nombre))
     cuenta = {g: sum(h[0] == g for h in hallazgos) for g in ("P0", "P1", "P2")}
-    print(f"\nArchivos: {len(lista)} · " + " · ".join(f"{g}: {n}" for g, n in cuenta.items()))
+    plantillas = sorted(f for f in {h[1] for h in hallazgos}
+                        if len({h[3] for h in hallazgos if h[1] == f and h[3] in DISENO}) >= 5)
+    if args.json:
+        claves = ("gravedad", "archivo", "linea", "regla", "mensaje")
+        print(json.dumps({"archivos": len(lista), "cuenta": cuenta, "se_lee_como_plantilla": plantillas,
+                          "hallazgos": [dict(zip(claves, h)) for h in sorted(hallazgos)]}, ensure_ascii=False, indent=2))
+    else:
+        for g, f, n, regla, nombre in sorted(hallazgos):
+            print(f"{g}  {f}:{n}  {nombre}  [{regla}]")
+        for f in plantillas:
+            print(f"\n{f}: cinco o más señales de diseño distintas, se lee como plantilla.")
+        print(f"\nArchivos: {len(lista)} · " + " · ".join(f"{g}: {n}" for g, n in cuenta.items()))
     return 1 if cuenta["P0"] or cuenta["P1"] else 0
 
 
