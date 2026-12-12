@@ -1,10 +1,20 @@
 # Señales adicionales
 
+Las señales de color, plantilla y segundo orden se contrastaron con `frontend-design` de Anthropic y
+[avoid-ai-design](https://github.com/funboy322/avoid-ai-design) (MIT).
+
+## El segundo default (lo que aparece al huir del primero)
+- Crema con acento terracota y serif de alto contraste.
+- Casi negro con un solo acento verde ácido o bermellón.
+- Azul pizarra, café espresso o beige arena como «el fondo serio».
+- Verde esmeralda como reemplazo del morado.
+- Estilo periódico (líneas finas, radio cero) en algo que no publica nada.
+- Etiquetas «PALABRA — fragmento» y ventana falsa con los tres puntos de macOS.
+
 ## Color y superficie
 - Degradado morado a azul, índigo o violeta de Tailwind sin ser de la marca.
 - Texto con degradado en titulares o cifras.
 - Fondo casi negro con acento neón y brillos.
-- Acento terracota combinado con crema y serif de alto contraste.
 - Glassmorphism (blur) usado como decoración.
 - Manchas o "blobs" difuminados de fondo.
 - La misma sombra gris suave y el mismo radio en todo.
@@ -33,6 +43,7 @@
 - Información visible solo con hover.
 
 ## Texto
+Patrones en español y sus arreglos: `texto-es.md`.
 - Potencia, impulsa, revoluciona, desbloquea, eleva, sin fricciones, todo en uno.
 - "No es X. Es Y."
 - Tríadas automáticas: "Rápido. Simple. Seguro."
@@ -45,6 +56,9 @@
 - Logos de "empresas que confían en nosotros" sin permiso ni relación.
 - "10.000+ usuarios", "99,9 % uptime", estrellas sin origen.
 - Lorem ipsum, "Tu Empresa".
+
+## Consistencia entre páginas
+- Cada página con su propia paleta, tipografía, radio o pie, como si fueran sitios distintos.
 
 ## Funcionamiento
 - Enlaces del footer que no llevan a ningún lado.
