@@ -10,11 +10,9 @@ EXT = {".html", ".css", ".scss", ".jsx", ".tsx", ".js", ".ts", ".vue", ".svelte"
 SKIP = {"node_modules", "dist", "build", ".git", ".next"}
 
 REGLAS = [
-    ("Palabra en cursiva en titular", r"<h[1-3][^>]*>[^\n]*(<em\b|<i\b|\bitalic\b)"),
     ("Instrument Serif", r"Instrument[ +_-]?Serif"),
     ("Borde izquierdo de color", r"border-left\s*:\s*[2-9]px|\bborder-l-[248]\b"),
     ("Punto parpadeante", r"animate-(ping|pulse)|@keyframes\s+(blink|pulse|ping)"),
-    ("Flecha en botón o enlace", r"<(a|button)\b[^\n]*(→|&rarr;|ArrowRight)"),
     ("Puntos medios entre palabras", r"\w\s*(·|&middot;|•)\s*\w"),
     ("Posible antetítulo o píldora", r"eyebrow|kicker|overline|uppercase[^\"'\n]*tracking-"),
     ("Numeración de sección", r">\s*0[1-9]\s*[/.—-]?\s*<"),
@@ -30,6 +28,12 @@ REGLAS = [
     ("Placeholder sin reemplazar", r"lorem ipsum|your company|tu empresa"),
 ]
 
+# Se buscan en todo el archivo: el elemento suele ocupar varias líneas.
+BLOQUES = [
+    ("Palabra en cursiva en titular", r"<(h[1-3])\b[^>]*>(?:(?!</\1>).)*?(<em\b|<i(?![^>]*(?:class|aria-hidden))\b|\bitalic\b)"),
+    ("Flecha en botón o enlace", r"<(a|button)\b(?:(?!</\1>).)*?(→|&rarr;|ArrowRight)"),
+]
+
 def archivos(ruta):
     if ruta.is_file():
         return [ruta]
@@ -42,7 +46,12 @@ def main():
         return 2
     total = 0
     for f in archivos(Path(sys.argv[1])):
-        lineas = f.read_text(encoding="utf-8", errors="ignore").splitlines()
+        texto = f.read_text(encoding="utf-8", errors="ignore")
+        for nombre, patron in BLOQUES:
+            for m in re.finditer(patron, texto, re.IGNORECASE | re.DOTALL):
+                print(f"{f}:{texto.count(chr(10), 0, m.start()) + 1}  {nombre}")
+                total += 1
+        lineas = texto.splitlines()
         for n, linea in enumerate(lineas, 1):
             for nombre, patron in REGLAS:
                 if re.search(patron, linea, re.IGNORECASE):
