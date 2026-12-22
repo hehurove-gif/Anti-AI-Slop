@@ -27,3 +27,7 @@ Devuelve código 1 si hay avisos. Puede dar falsos positivos.
 - https://mintlify.wiki/pbakaus/impeccable/concepts/anti-patterns
 - https://github.com/miqdadbadjuber/anti-slop
 - Guía `frontend-design` de Anthropic
+
+---
+
+Developed by [Hetor](https://hetor.dev)
